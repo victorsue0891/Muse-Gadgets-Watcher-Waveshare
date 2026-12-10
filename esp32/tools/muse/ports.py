@@ -98,7 +98,8 @@ def find(board, serial=None, ports=None):
     usb = USB[board]
     cands = devices(usb, ports)
     if serial:
-        cands = [p for p in cands if (p.serial_number or "").lower() == serial.lower()]
+        cands = [p for p in cands if serial.lower() in
+                 ((p.serial_number or "").lower(), p.device.lower())]
     if len(cands) == 1:
         return cands[0].device
     kind = " / ".join(KINDS[u] for u in _usbs(usb))

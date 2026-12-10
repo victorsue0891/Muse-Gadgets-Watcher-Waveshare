@@ -231,11 +231,74 @@ things you can change:
 
 - **Shorter answers.** Ask for them in the message itself, such as "Answer in
   one sentence."
-- **Spoken answers.** Send each reply's text to a text-to-speech API of your
-  choice and play the audio it returns. On boards with PSRAM, `start_tts` in
-  [`components/muse/muse_chat_session.cpp`](components/muse/muse_chat_session.cpp)
-  is the spot: it has the reply text, and the MP3 decoder, speaker and volume
-  are already wired up there.
+- **Spoken answers.** The Watcher and Waveshare ESP32-S3-Touch-AMOLED-1.75C
+  profiles enable `CONFIG_MUSE_TTS` and Chinese caption fonts. After
+  provisioning an OpenAI API key over USB, turn on **Settings > Sound > TTS**.
+  Push-to-talk replies keep their screen captions and also play through the
+  speaker. Turn TTS off for captions only. The switch and key survive a restart;
+  the separate Speaker switch and volume still control sound. USB typed chat
+  remains a console operation.
+
+The optional reader sends each finished reply's text directly from the board
+to OpenAI over TLS. It uses the Realtime WebSocket API with
+`gpt-realtime-2.1-mini`, voice `marin`, and 24 kHz PCM, resampled for the
+speaker. It reads text in a separate stateless request; it does not open a
+microphone call. The voice is AI-generated, and OpenAI API usage is billed to
+the supplied key. With TTS off, the speaker off, or volume zero, no new speech
+request starts. If speech fails, captions continue.
+
+`MUSE_TTS` selects the certificate bundle's cross-signed root verification
+support so OpenAI's Google Trust Services chain validates on ESP-IDF 6.0.1.
+
+Provision the key with the console command `tts.key=<OPENAI_API_KEY>` (prefix
+with `>` and finish with a newline). Use a local script to read it from an
+ignored file and pace writes on the Watcher's USB bridge. The device redacts
+this command in logs; status reports only `tts` and `tts_configured` booleans.
+Never put the key in source code, build defaults, or shared logs. The console
+command `tts=0` or `tts=1` controls the same saved switch. An empty `tts.key=`
+removes the key. It is stored alongside existing settings in NVS. This reader
+uses the existing reply buffer, up to 1,023 UTF-8 bytes per message, and limits
+each speech request to 90 seconds of audio.
+
+The two boards use separate hardware profiles and build directories:
+
+| Device | Build/flash alias | Hardware overlay | Talk button |
+| --- | --- | --- | --- |
+| SenseCAP Watcher | `watcher` | `devices/sdkconfig.muse-sensecap-watcher` | Wheel |
+| Waveshare ESP32-S3-Touch-AMOLED-1.75C | `s3` | `devices/sdkconfig.muse-waveshare-s3-175c` | Upper PWR button |
+
+Use `tools/muse/board.sh build <alias>` and
+`tools/muse/board.sh flash <alias> <port>` for the selected board. The 1.75C
+has a 466 × 466 screen, 32 MB flash and native USB; the Watcher keeps its
+412 × 412 screen and paced CH342 flashing. Each device pairs separately in
+the Muse app and keeps its own Wi-Fi, pairing and TTS settings. Provision
+the TTS key on each device. Flashing or resetting one device does not change
+the other device's saved settings.
+
+On Windows, activate ESP-IDF 6.0.1 (or pass `-IdfPath` to its directory) and
+use `tools/muse/board.ps1`. For example, from `esp32/`:
+
+```powershell
+tools/muse/board.ps1 build s3 -Bench
+tools/muse/board.ps1 flash s3 -Port COM4 -Bench
+tools/muse/board.ps1 build watcher -Bench
+tools/muse/board.ps1 flash watcher -Port COM11 -Bench
+```
+
+The helper reads the SDK token from the ignored root file
+`muse-sdk-token.local.txt` (or `-SdkTokenFile`). Each board gets its own source
+snapshot, dependencies, configuration and binaries in `build/windows/<alias>/`,
+so switching boards leaves the other build intact. `-Bench` enables screen
+captures; use the same option for build and flash. OpenAI keys are provisioned
+on the devices separately and are never copied into these build snapshots.
+
+On the 1.75C, hold the upper PWR button to record and release it to send;
+the lower BOOT button wakes/sleeps the screen. PWR is also the hardware power
+key: holding it for 10 seconds turns the board off, so release it before then
+when recording. The Watcher continues to use its wheel for push-to-talk.
+Swipe left from the avatar for **Settings > Sound > TTS** on either device.
+Monitor a Windows board with `python tools/muse/monitor.py COM4 30` (or the
+Watcher's port); this resets the selected board and captures its boot log.
 
 A few things worth knowing:
 

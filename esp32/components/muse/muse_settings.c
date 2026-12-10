@@ -17,6 +17,7 @@
 #include "muse_settings.h"
 
 #include <string.h>
+#include <stdatomic.h>
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -34,6 +35,8 @@ static const char *TAG = "muse_settings";
 static struct {
     uint8_t volume;
     bool speaker_on;
+    _Atomic bool tts_on;
+    char tts_key[MUSE_TTS_KEY_MAX + 1];
     uint8_t mic_gain;
     uint8_t brightness;
     uint16_t sleep_s;
@@ -118,6 +121,10 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "speaker", &b) == ESP_OK) {
         s.speaker_on = b;
     }
+    if (nvs_get_u8(s_nvs, "tts_on", &b) == ESP_OK) {
+        s.tts_on = b;
+    }
+    load_str("tts_key", s.tts_key, sizeof(s.tts_key));
     load_u8("mic_gain", &s.mic_gain);
     load_u8("bright", &s.brightness);
     nvs_get_u16(s_nvs, "sleep_s", &s.sleep_s);
@@ -149,6 +156,40 @@ void muse_settings_set_listener(muse_setting_cb_t cb)
 
 int muse_settings_volume(void) { return s.volume; }
 bool muse_settings_speaker_on(void) { return s.speaker_on; }
+bool muse_settings_tts_on(void) { return s.tts_on; }
+bool muse_settings_tts_configured(void)
+{
+    bool configured;
+    LOCKED(configured = s.tts_key[0] != '\0');
+    return configured;
+}
+
+void muse_settings_tts_key(char out[MUSE_TTS_KEY_MAX + 1])
+{
+    LOCKED(strlcpy(out, s.tts_key, MUSE_TTS_KEY_MAX + 1));
+}
+
+void muse_settings_set_tts_on(bool on)
+{
+    s.tts_on = on;
+    save_u8("tts_on", on);
+    notify(MUSE_SETTING_TTS);
+}
+
+esp_err_t muse_settings_set_tts_key(const char *key)
+{
+    size_t n = key ? strlen(key) : 0;
+    if (n > MUSE_TTS_KEY_MAX) return ESP_ERR_INVALID_SIZE;
+    for (size_t i = 0; i < n; i++) {
+        if ((unsigned char)key[i] <= 0x20 || (unsigned char)key[i] >= 0x7f) return ESP_ERR_INVALID_ARG;
+    }
+    LOCKED({
+        strlcpy(s.tts_key, key ? key : "", sizeof(s.tts_key));
+        save_str("tts_key", s.tts_key);
+    });
+    notify(MUSE_SETTING_TTS);
+    return ESP_OK;
+}
 int muse_settings_mic_gain(void) { return s.mic_gain; }
 int muse_settings_brightness(void) { return s.brightness; }
 int muse_settings_sleep_s(void) { return s.sleep_s; }

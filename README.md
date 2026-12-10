@@ -14,7 +14,35 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-# Muse Gadgets
+# Muse Gadgets：SenseCAP Watcher 與 Waveshare 1.75C
+
+本專案以 [facebookincubator/muse-gadget-sdk](https://github.com/facebookincubator/muse-gadget-sdk)
+為基礎，保留原始專案歷史、來源與授權，加入繁體中文顯示、OpenAI 自動朗讀及 Windows 雙板型建置支援。
+
+| 裝置 | 建置代號 | 說話按鍵 |
+| --- | --- | --- |
+| Seeed SenseCAP Watcher | `watcher` | 按住滾輪說話，放開傳送 |
+| Waveshare ESP32-S3-Touch-AMOLED-1.75C | `s3` | 按住右上 PWR 說話，10 秒內放開傳送 |
+
+兩種裝置都能同時顯示中文字與語音朗讀，在 **Settings → Sound → TTS** 切換。
+TTS 開關、Wi-Fi 與配對設定會保存到下次開機；各裝置分別配對、儲存設定。
+Waveshare 使用 **1.75C** 的硬體設定，並保留 Watcher 的 CH342 分段燒錄支援。
+
+Windows 請先啟用 **ESP-IDF 6.0.1**，在專案根目錄執行：
+
+```powershell
+.\esp32\tools\muse\board.ps1 build s3 -Bench
+.\esp32\tools\muse\board.ps1 flash s3 -Port COM4 -Bench
+.\esp32\tools\muse\board.ps1 build watcher -Bench
+.\esp32\tools\muse\board.ps1 flash watcher -Port COM11 -Bench
+```
+
+COM 埠請依實際裝置調整。每種板型的來源快照、套件、設定與韌體分別保存在
+`build/windows/<代號>/`，切換板型不會覆蓋另一台的建置內容。
+請使用自己的 Muse SDK token 與 OpenAI API 金鑰；本機金鑰、裝置備份與編譯產物均已排除於 Git。
+詳細設定、金鑰配置與測試方式請見 [ESP32 說明](esp32/README.md)。
+
+以下保留原始 Muse Gadgets 專案介紹。
 
 <p align="center">
   <picture>

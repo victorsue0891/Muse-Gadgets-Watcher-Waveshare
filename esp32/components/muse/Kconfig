@@ -159,6 +159,29 @@ menu "Muse"
             GPIO, and set that GPIO here. -1 leaves push-to-talk recording
             silence.
 
+    config MUSE_TTS
+        bool "Cloud text-to-speech replies"
+        depends on MUSE_ENABLED && MUSE_HATCH && SPIRAM
+        select MBEDTLS_CERTIFICATE_BUNDLE
+        select MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY
+        default n
+        help
+            Adds a persistent TTS switch under Settings > Sound. Spoken
+            replies use OpenAI; the original captions stay visible.
+            Provision the API key over the USB console with tts.key=.
+            The key is saved in NVS and never printed or built into the app.
+              Cross-signed root verification is needed for OpenAI's TLS chain.
+
+    config MUSE_TTS_MODEL
+        string "OpenAI speech model"
+        depends on MUSE_TTS
+        default "gpt-realtime-2.1-mini"
+
+    config MUSE_TTS_VOICE
+        string "OpenAI speech voice"
+        depends on MUSE_TTS
+        default "marin"
+
     config MUSE_HATCH
         bool "Muse's own voice session"
         depends on MUSE_ENABLED

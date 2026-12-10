@@ -96,6 +96,9 @@ static lv_obj_t *s_ble_sw, *s_ble_status;
 
 /* Sound page. */
 static lv_obj_t *s_spk_sw, *s_vol_val, *s_vol_sl, *s_gain_val, *s_gain_sl, *s_bright_val, *s_bright_sl, *s_mic_bar, *s_mic_val;
+#if CONFIG_MUSE_TTS
+static lv_obj_t *s_tts_sw;
+#endif
 
 /* Sleep page. */
 static const int SLEEP_CHOICES[] = { 0, 30, 60, 120, 300, 600 };
@@ -982,6 +985,13 @@ static void on_speaker_sw(lv_event_t *e)
     muse_settings_set_speaker_on(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+#if CONFIG_MUSE_TTS
+static void on_tts_sw(lv_event_t *e)
+{
+    muse_settings_set_tts_on(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+#endif
+
 static void on_volume(lv_event_t *e)
 {
     int v = lv_slider_get_value(s_vol_sl);
@@ -1021,6 +1031,13 @@ static void build_sound_page(lv_obj_t *tile)
     lv_obj_t *list;
     s_sound = page(tile, "SOUND", true, &list);
     s_spk_sw = switch_row(list, "Speaker", muse_settings_speaker_on(), on_speaker_sw);
+#if CONFIG_MUSE_TTS
+    s_tts_sw = switch_row(list, "TTS", muse_settings_tts_on(), on_tts_sw);
+    note(list, "Read replies aloud with an AI-generated voice. Captions stay on screen.");
+    if (!muse_settings_tts_configured()) {
+        note(list, "Set the TTS API key over USB before using speech.");
+    }
+#endif
     s_vol_sl = slider(list, "Volume", 0, 100, muse_settings_volume(), &s_vol_val, on_volume);
     s_gain_sl = slider(list, "Mic gain", 0, MUSE_MIC_GAIN_MAX / 3, muse_settings_mic_gain() / 3, &s_gain_val, on_gain);
 
@@ -1049,6 +1066,9 @@ static void build_sound_page(lv_obj_t *tile)
 
 static void tick_sound(void)
 {
+#if CONFIG_MUSE_TTS
+    lv_obj_set_state(s_tts_sw, LV_STATE_CHECKED, muse_settings_tts_on());
+#endif
     bool on = muse_settings_speaker_on();   /* also toggled from the face */
     if (on != lv_obj_has_state(s_spk_sw, LV_STATE_CHECKED)) {
         lv_obj_set_state(s_spk_sw, LV_STATE_CHECKED, on);

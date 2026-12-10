@@ -70,6 +70,9 @@ extern "C" {
 #include "muse_link.h"
 #include "muse_settings.h"
 #include "muse_wifi.h"
+#if CONFIG_MUSE_TTS
+#include "muse_tts.h"
+#endif
 }
 #include "muse_chat_priv.h"
 
@@ -80,6 +83,9 @@ extern "C" {
 using namespace musegadgets::noise::core;
 
 static const char *TAG = "muse_chat_session";
+#if CONFIG_MUSE_TTS
+static void drain_out(void);
+#endif
 
 #define NOISE_PATH "/v1/noise"
 #define NOISE_PORT 443
@@ -244,6 +250,9 @@ struct turn_t {
     resampler_t down;
     int kbps;
     int down_rate;
+#if CONFIG_MUSE_TTS
+    uint32_t cloud_tts;
+#endif
 };
 
 /* 10 KB, most of it the MP3 decoder: in PSRAM on boards that let static data go
@@ -953,6 +962,10 @@ static void turn_reset_streams(void)
 
 static void turn_finish(void)
 {
+#if CONFIG_MUSE_TTS
+    muse_tts_cancel();
+    s_turn.cloud_tts = 0;
+#endif
     turn_reset_streams();
     s_turn.phase = P_IDLE;
     s_turn.dict_id = s_turn.chat_id = 0;
@@ -1511,26 +1524,25 @@ static void start_tts(void)
         if (m.tts != TTS_QUEUED) {
             continue;
         }
-        /*
-         * Replies are text, shown at reading pace: silence in place of speech
-         * paces the captions and ends the turn. To speak them instead, send
-         * the message's text (s_turn.texts + i * TEXT_MAX, if texts was
-         * allocated; up to TEXT_MAX - 1 bytes) to a TTS API of your choice and
-         * play the MP3 it returns. In place of the silence below: keep
-         * m.tts = TTS_ACTIVE and s_turn.tts_msg = i, set s_turn.silent = false,
-         * m.pcm_start = s_turn.pcm_out, m.pcm_frames = 0, s_turn.mp3_len = 0,
-         * s_turn.mp3_ended = false, s_turn.kbps = 0, s_turn.down_rate = 0 and
-         * mp3dec_init(&s_turn.dec). Then, on this task, pass the MP3 to
-         * tts_data() as it arrives (it buffers up to MP3_BUF and drops the
-         * rest, so hold off while it's full) and set s_turn.mp3_ended at the
-         * end. decode() plays it at the speaker's volume, captions following,
-         * and finishes the message once it's drained.
-         */
+        /* Captions always use the existing playback timeline. Without TTS,
+         * silence advances it at reading pace. With TTS, decode() supplies
+         * resampled cloud PCM and updates the duration when speech ends. */
         m.pcm_start = s_turn.pcm_out;
         m.pcm_frames = (uint32_t)(m.len * MIC_RATE / TEXT_CHARS_PER_S);
         m.tts = TTS_ACTIVE;
         s_turn.tts_msg = i;
         s_turn.silent = true;
+#if CONFIG_MUSE_TTS
+        if (s_turn.texts && muse_settings_tts_on() && muse_settings_speaker_on()) {
+            s_turn.cloud_tts = muse_tts_start(s_turn.texts + i * TEXT_MAX);
+            if (s_turn.cloud_tts) {
+                s_turn.silent = false;
+                m.pcm_frames = (uint32_t)(m.len * MIC_RATE / SPEECH_CHARS_PER_S);
+                resampler_init(&s_turn.down, 24000, MIC_RATE);
+                s_turn.down_rate = 24000;
+            }
+        }
+#endif
         ESP_LOGI(TAG, "showing message %s (%u chars)", m.id, (unsigned)m.len);
         show_reply_start(m);
         return;
@@ -1587,6 +1599,47 @@ static void decode(void)
     if (s_turn.tts_msg < 0) {
         return;
     }
+#if CONFIG_MUSE_TTS
+    if (s_turn.cloud_tts) {
+        msg_t &m = s_turn.msgs[s_turn.tts_msg];
+        bool done = false, failed = false;
+        if (!muse_settings_tts_on() || !muse_settings_speaker_on() || muse_settings_volume() <= 0) {
+            muse_tts_cancel();
+            failed = true;
+        } else if (xStreamBufferSpacesAvailable(s_out) >= 1024) {
+            size_t frames = muse_tts_read(s_turn.cloud_tts, s_pcm, 480, &done, &failed);
+            if (frames && !failed) {
+                size_t n = resample(&s_turn.down, s_pcm, frames, s_pcm16);
+                if (s_turn.gen == s_gen.load()) {
+                    xStreamBufferSend(s_out, s_pcm16, n * sizeof(int16_t), 0);
+                    mark(M_AUDIO);
+                }
+                s_turn.pcm_out += n;
+            }
+        }
+        if (failed) {
+            muse_tts_cancel();
+            s_turn.cloud_tts = 0;
+            /* Stop queued speech when the user switches TTS off. A network
+             * error uses the same caption-only fallback without losing text. */
+            drain_out();
+            s_turn.silent = true;
+            uint32_t spoken = s_turn.pcm_out - m.pcm_start;
+            uint32_t reading = (uint32_t)(m.len * MIC_RATE / TEXT_CHARS_PER_S);
+            m.pcm_frames = spoken > reading ? spoken : reading;
+            ESP_LOGI(TAG, "TTS stopped or unavailable; keeping captions");
+        } else {
+            if (done) {
+                m.pcm_frames = s_turn.pcm_out - m.pcm_start;
+                m.tts = TTS_FINISHED;
+                s_turn.tts_msg = -1;
+                s_turn.cloud_tts = 0;
+                ESP_LOGI(TAG, "TTS reply complete: %u samples", (unsigned)m.pcm_frames);
+            }
+            return;
+        }
+    }
+#endif
     if (s_turn.silent) {
         pace_silently();
         return;

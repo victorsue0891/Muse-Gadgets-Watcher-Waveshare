@@ -31,6 +31,9 @@
 #include "muse_ui.h"
 #include "muse_voice.h"
 #include "muse_wifi.h"
+#if CONFIG_MUSE_TTS
+#include "muse_tts.h"
+#endif
 
 static const char *TAG = "muse";
 
@@ -44,6 +47,11 @@ static void on_setting(muse_setting_t what)
     case MUSE_SETTING_MIC_GAIN:
         muse_audio_set_mic_gain(muse_settings_mic_gain());
         break;
+#if CONFIG_MUSE_TTS
+    case MUSE_SETTING_TTS:
+        muse_tts_cancel();
+        break;
+#endif
     case MUSE_SETTING_WIFI:
         muse_wifi_apply();
         break;
