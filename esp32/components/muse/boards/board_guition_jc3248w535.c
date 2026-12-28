@@ -23,21 +23,29 @@
  * Pins: LCD and touch from me-processware/JC3248W535-Driver
  * (src/JC3248W535_Display.h, src/JC3248W535_Touch.h), audio from
  * sirisakG2/JC3248W535C. The panel's init sequence is Arduino_GFX 1.4.9's
- * axs15231b_init_operations, which is what runs this board under Arduino.
+ * axs15231b_init_operations (src/display/Arduino_AXS15231B.h), which is what
+ * runs this board under Arduino. Arduino_GFX is BSD-licensed; its notice is
+ * retained in devices/licenses/Arduino_GFX.txt.
  *
  * In QSPI mode the AXS15231B ignores the row address: a write lands at the
  * top of the screen (RAMWR, which esp_lcd_axs15231b sends when y is 0) or
  * straight after the previous one (RAMWRC). So LVGL renders in direct mode
  * into one full-screen buffer and every frame goes out whole, top to bottom.
  *
- * Push-to-talk needs an I2S MEMS mic (INMP441 or similar) wired to the
- * speaker's clocks, BCLK GPIO42 and WS GPIO2, with L/R to GND and SD on
- * CONFIG_MUSE_JC3248W535_MIC_GPIO. Without one the mic reads silence.
+ * Push-to-talk needs a mic added, picked by CONFIG_MUSE_JC3248W535_MIC:
+ * - PDM (MP34DT01, MP34DT05 or similar) on the 4-pin extension connector,
+ *   CLK on GPIO17 and DATA on GPIO18, SEL to GND. Only I2S0 takes PDM, so the
+ *   mic gets I2S0 and the speaker I2S1.
+ * - I2S (INMP441 or similar) on the speaker's clocks, BCLK GPIO42 and WS
+ *   GPIO2, with L/R to GND and SD on CONFIG_MUSE_JC3248W535_MIC_GPIO: one
+ *   duplex bus on I2S0.
+ * Without one the mic reads silence.
  */
 #include <math.h>
 #include <string.h>
 
 #include "driver/i2c_master.h"
+#include "driver/i2s_pdm.h"
 #include "driver/i2s_std.h"
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
@@ -56,6 +64,7 @@
 
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
 #include "muse_mem.h"
 
 static const char *TAG = "board";
@@ -80,10 +89,12 @@ static const char *TAG = "board";
 #define I2S_BCLK GPIO_NUM_42
 #define I2S_WS GPIO_NUM_2
 #define I2S_DOUT GPIO_NUM_41       /* NS4168 */
+#define PDM_CLK GPIO_NUM_17        /* 4-pin extension connector */
+#define PDM_DATA GPIO_NUM_18
 #define TALK_GPIO GPIO_NUM_0       /* BOOT */
 
-/* An INMP441 is about -26 dBFS at 94 dB SPL; Muse's default 30 dB of gain
- * brings speech up to where the ES8311 boards have it. */
+/* An INMP441 and the MP34DT0x are both about -26 dBFS at 94 dB SPL; Muse's
+ * default 30 dB of gain brings speech up to where the ES8311 boards have it. */
 #define MIC_GAIN_OFFSET_DB 0
 
 static const axs15231b_lcd_init_cmd_t s_lcd_init[] = {
@@ -139,8 +150,6 @@ static int32_t s_mic_dc[2];            /* each slot's zero level, x256 */
 static esp_err_t init(void)
 {
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
-    /* Held at reset to get here from the bootloader; don't count that as a press. */
-    s_talk.pressed = gpio_get_level(TALK_GPIO) == 0;
     return ESP_OK;
 }
 
@@ -172,6 +181,7 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
             memcpy(s_chunk[k], s_fb + (size_t)y * LCD_W * 2, CHUNK_BYTES);
             if (esp_lcd_panel_draw_bitmap(s_panel, 0, y, LCD_W, y + CHUNK_ROWS, s_chunk[k]) != ESP_OK) {
                 xSemaphoreGive(s_chunk_free);
+                muse_display_fault();   /* that piece isn't on the panel */
             }
             k ^= 1;
         }
@@ -184,23 +194,90 @@ static void flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     lv_display_flush_ready(disp);
 }
 
-/* The AXS15231B's touch answers this 11-byte read command with 8 bytes:
- * gesture, point count, then X and Y in 12 bits each. */
+#define TOUCH_GAP_US 80000   /* past the reports' gap with nothing new, the finger is up */
+
+/*
+ * The AXS15231B's touch answers this 11-byte read command with 8 bytes, the
+ * record esp_lcd_axs15231b 2.1.1 reads (touch_axs15231b_read_data): the
+ * gesture, the point count, then X and Y in 12 bits each, X's top two bits
+ * the event (1: lifted). As on the S3 LCD-3.49's AXS15231B, the controller
+ * reports while a finger is on the glass and answers 0xD3 in every byte when
+ * it has nothing new, so the last report stands until the reports' gap has
+ * passed with nothing new: then the finger is up. A record with no point, or
+ * a lifted one, is the lift. A gesture frame with a finger has the finger
+ * still on the glass but no point of it: a held press stays at its last
+ * point, and it is no lift, nor is nothing new after it until a record with
+ * a point (or none) comes, after a press that ended as lost too: a held press
+ * ends as lost (no click) once the reports' gap has passed with nothing new. A read that fails, or a frame with an impossible point count (a
+ * corrupt frame), is no lift: a held press stays (no click on what it holds)
+ * until the reports' gap has passed since its last report, then ends as lost,
+ * and nothing new is no lift until it has lasted the gap since the failure.
+ */
 static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
     static const uint8_t cmd[11] = { 0xB5, 0xAB, 0xA5, 0x5A, 0x00, 0x00, 0x00, 0x08 };
+    static bool down, gone;   /* gone: a press ended as lost, its finger not yet read up */
+    static lv_point_t point;
+    static int64_t last_us;
+    /* A read failed since the last report (it may have missed one), and the first read that worked after it. Before
+     * the first report, as after a failed read: the controller reports a finger only every so often, so nothing new
+     * is no lift until a gap of it. */
+    static bool missed = true;
+    static int64_t ok_since;
+    static bool unsure;   /* a gesture frame since the last record with a point (or none): nothing new is no lift */
     uint8_t buf[8];
-    data->state = LV_INDEV_STATE_RELEASED;
-    if (i2c_master_transmit(s_tp, cmd, sizeof(cmd), 20) != ESP_OK ||
-        i2c_master_receive(s_tp, buf, sizeof(buf), 20) != ESP_OK || buf[0] != 0 || buf[1] == 0) {
-        return;
+    bool ok = i2c_master_transmit(s_tp, cmd, sizeof(cmd), 20) == ESP_OK &&
+              i2c_master_receive(s_tp, buf, sizeof(buf), 20) == ESP_OK;
+    bool fresh = false;
+    for (size_t i = 0; ok && i < sizeof(buf); i++) {
+        fresh = fresh || buf[i] != 0xD3;
     }
-    int x = (buf[2] & 0x0F) << 8 | buf[3];
-    int y = (buf[4] & 0x0F) << 8 | buf[5];
-    data->point.x = x < LCD_W ? x : LCD_W - 1;
-    data->point.y = y < LCD_H ? y : LCD_H - 1;
-    data->state = LV_INDEV_STATE_PRESSED;
+    if (fresh && buf[1] >= 5) {
+        ok = fresh = false;   /* an impossible point count: a corrupt frame, a read that failed */
+    }
+    int64_t now = esp_timer_get_time();
+    if (!ok) {
+        missed = true;
+        ok_since = 0;
+    } else if (missed && !ok_since) {
+        ok_since = now;
+    }
+    if (fresh) {
+        missed = false;
+        bool finger = buf[1] > 0 && (buf[2] >> 6) != 1;
+        /* A gesture frame: a finger, but no point of it to read, the lost press's finger too: nothing new after it
+         * is no lift until a record with its point, or with none. */
+        unsure = finger && buf[0] != 0;
+        if (finger && (gone || unsure)) {
+            muse_input_touch_unread();   /* the lost press's finger, or a gesture frame: neither a lift nor a touch */
+        } else {
+            down = finger;
+            gone = false;
+            if (down) {
+                int x = (buf[2] & 0x0F) << 8 | buf[3];
+                int y = (buf[4] & 0x0F) << 8 | buf[5];
+                point.x = x < LCD_W ? x : LCD_W - 1;
+                point.y = y < LCD_H ? y : LCD_H - 1;
+            }
+        }
+        last_us = now;
+    } else if (unsure || (missed && !(ok && now - ok_since > TOUCH_GAP_US))) {
+        /* Not read, nothing new only since a read that failed, or since a gesture frame: no lift yet. A press it
+         * can't read any more still ends past the reports' gap, as lost (no click). */
+        muse_input_touch_unread();
+        if (down && now - last_us > TOUCH_GAP_US) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            down = false;
+            gone = true;
+        }
+    } else if (now - last_us > TOUCH_GAP_US) {
+        missed = false;   /* nothing new on reads that worked for the whole gap */
+        down = gone = false;
+    } else if (gone) {
+        muse_input_touch_unread();   /* nothing new since the lost press's finger was read: no lift yet */
+    }
+    data->point = point;
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 static uint32_t tick_ms(void)
@@ -393,13 +470,36 @@ static void set_mic_gain(esp_codec_dev_handle_t mic, int db)
 
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
+#if CONFIG_MUSE_JC3248W535_MIC_PDM
+    /* The mic on I2S0, the only port with the PDM-to-PCM filter. 16x down
+     * sampling clocks it at 2.048 MHz, inside the MP34DT01's and MP34DT05's
+     * range (8x would give 1.024 MHz, below the MP34DT05's). */
+    i2s_chan_config_t mic_chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    ESP_RETURN_ON_ERROR(i2s_new_channel(&mic_chan, NULL, &s_rx), TAG, "mic channel");
+    i2s_pdm_rx_config_t pdm_cfg = {
+        .clk_cfg = I2S_PDM_RX_CLK_DEFAULT_CONFIG(MUSE_AUDIO_RATE),
+        .slot_cfg = I2S_PDM_RX_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = { .clk = PDM_CLK, .din = PDM_DATA },
+    };
+    pdm_cfg.clk_cfg.dn_sample_mode = I2S_PDM_DSR_16S;
+    ESP_RETURN_ON_ERROR(i2s_channel_init_pdm_rx_mode(s_rx, &pdm_cfg), TAG, "mic pdm");
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+    chan_cfg.auto_clear = true;
+    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_tx, NULL), TAG, "speaker channel");
+    const int din = -1;
+#else
+#if CONFIG_MUSE_JC3248W535_MIC_I2S
     const int din = CONFIG_MUSE_JC3248W535_MIC_GPIO;
+#else
+    const int din = -1;
+#endif
     if (din < 0) {
-        ESP_LOGW(TAG, "no mic (CONFIG_MUSE_JC3248W535_MIC_GPIO): push-to-talk records silence");
+        ESP_LOGW(TAG, "no mic (CONFIG_MUSE_JC3248W535_MIC, _MIC_GPIO): push-to-talk records silence");
     }
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_tx, &s_rx), TAG, "i2s channel");
+#endif
     i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(MUSE_AUDIO_RATE),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
@@ -416,7 +516,9 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     std_cfg.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
     std_cfg.slot_cfg.ws_width = 32;
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx, &std_cfg), TAG, "i2s tx");
+#if !CONFIG_MUSE_JC3248W535_MIC_PDM
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_rx, &std_cfg), TAG, "i2s rx");
+#endif
     ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "i2s tx on");
     ESP_RETURN_ON_ERROR(i2s_channel_enable(s_rx), TAG, "i2s rx on");
 
@@ -447,6 +549,18 @@ static esp_err_t power_off(void)
     return ESP_FAIL;
 }
 
+/* SAFE mode (muse_board_t.safe_display_off): the backlight off (active high: its PWM's duty 0). */
+static void safe_display_off(void)
+{
+    muse_board_pin_hold(LCD_BL, 0);
+}
+
+/* The SAFE key (muse_board_t.safe_key: the way into and out of SAFE): BOOT (GPIO0, the talk key), read raw. */
+static bool safe_key(void)
+{
+    return muse_gpio_safe_key(TALK_GPIO, true);
+}
+
 static const muse_board_t s_board = {
     .name = "Guition JC3248W535",
     .width = LCD_W,
@@ -454,21 +568,32 @@ static const muse_board_t s_board = {
     .round = false,
     .touch = true,
     .diagonal_in = 3.5f,
-    /* BOOT is the only button, so it also wakes the screen and the chip. */
+    /* BOOT is the only button, so it also wakes the screen and the chip. It
+     * sits on the back, out of reach in a case, so the on-screen mic is a
+     * talk button too: hold it to talk. */
     .talk_button = "boot",
     .aux_button = "boot",
     .talk_hint = { LV_ALIGN_BOTTOM_RIGHT, -16, -8 },
+    .touch_talk = true,
     .frame_ms = 40,
     .init = init,
     .display_start = display_start,
     .display_lock = display_lock,
     .display_unlock = display_unlock,
     .set_brightness = set_brightness,
+    .safe_display_off = safe_display_off,
     .audio_init = audio_init,
+#if CONFIG_MUSE_JC3248W535_MIC_PDM
+    /* The PDM filter fills both slots from the one data line, and which one
+     * carries the mic depends on SEL and the clock edge: mix the two. */
+    .mic_slot = -1,
+#else
     .mic_slot = 0,              /* INMP441 with L/R to GND: the left slot */
+#endif
     .set_mic_gain = set_mic_gain,
     .poll_buttons = poll_buttons,
     .power_off = power_off,
+    .safe_key = safe_key,
 };
 
 /* Home Link's app_main starts Muse with this board (main/main.c). */

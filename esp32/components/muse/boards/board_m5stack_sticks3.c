@@ -37,9 +37,12 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "muse_adapter_draw.h"
 #include "muse_audio.h"
 #include "muse_board.h"
+#include "muse_press_order.h"   /* muse_input_press_seen_for() */
 #include "muse_mem.h"
+#include "muse_lvgl_hold.h"
 
 static const char *TAG = "board";
 
@@ -184,9 +187,6 @@ static esp_err_t init(void)
 
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_aux, AUX_GPIO), TAG, "aux button");
-    /* A button that woke the board from power-off is still down; don't count it. */
-    s_talk.pressed = gpio_get_level(TALK_GPIO) == 0;
-    s_aux.pressed = gpio_get_level(AUX_GPIO) == 0;
     return ESP_OK;
 }
 
@@ -271,7 +271,9 @@ static lv_display_t *display_start(lv_indev_t **touch)
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
     };
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
-    if (!disp || esp_lv_adapter_start() != ESP_OK) {
+    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
+    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK
+        || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
     return disp;
@@ -296,9 +298,9 @@ static void panel_sleep(bool sleep)
 static void display_pause(bool pause)
 {
     if (pause) {
-        esp_lv_adapter_pause(-1);
+        muse_lvgl_hold(MUSE_LVGL_HOLD_SCREEN, true);   /* bounded, shared with video */
     } else {
-        esp_lv_adapter_resume();
+        muse_lvgl_hold(MUSE_LVGL_HOLD_SCREEN, false);
     }
 }
 
@@ -351,7 +353,8 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
 
 static unsigned poll_buttons(void)
 {
-    return muse_gpio_button_poll(&s_talk) | muse_gpio_button_poll(&s_aux) << 2;
+    unsigned talk = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));   /* each key's press its own */
+    return talk | muse_input_press_seen_for(muse_gpio_button_poll(&s_aux) << 2);
 }
 
 static void wait_buttons(int timeout_ms)
@@ -367,6 +370,9 @@ static esp_err_t read_power(muse_power_t *out)
     int v = pmic_mv(PMIC_VBAT_MV);
     out->usb = pmic_mv(PMIC_VIN_MV) > 4000;
     out->charging = out->usb && !(in & PMIC_CHG_IDLE);
+    /* The charger releases CHRG once it terminates the charge; with
+     * USB in and a cell on it, released is charge done. */
+    out->charge_done = out->usb && v >= 2500 && (in & PMIC_CHG_IDLE);
     out->battery_mv = v;
     if (v < 2500) {
         out->battery_pct = -1;
@@ -399,6 +405,18 @@ static esp_err_t power_off(void)
     return ESP_FAIL;
 }
 
+/* SAFE mode (muse_board_t.safe_display_off): the backlight off (active high: its PWM's duty 0). */
+static void safe_display_off(void)
+{
+    muse_board_pin_hold(LCD_BL, 0);
+}
+
+/* The SAFE key (muse_board_t.safe_key: the way into and out of SAFE): KEY1 (the talk key), read raw. */
+static bool safe_key(void)
+{
+    return muse_gpio_safe_key(TALK_GPIO, true);
+}
+
 static const muse_board_t s_board = {
     .name = "M5Stack StickS3",
     .width = LCD_W,
@@ -418,6 +436,7 @@ static const muse_board_t s_board = {
     .display_lock = display_lock,
     .display_unlock = esp_lv_adapter_unlock,
     .set_brightness = set_brightness,
+    .safe_display_off = safe_display_off,
     .panel_sleep = panel_sleep,
     .display_pause = display_pause,
     .audio_init = audio_init,
@@ -425,7 +444,9 @@ static const muse_board_t s_board = {
     .poll_buttons = poll_buttons,
     .wait_buttons = wait_buttons,
     .read_power = read_power,
+    .charged = MUSE_CHARGED_DONE,   /* the charger's CHRG through the PM1 */
     .power_off = power_off,
+    .safe_key = safe_key,
 };
 
 /* Home Link's app_main starts Muse with this board (main/main.c). */

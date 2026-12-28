@@ -28,7 +28,7 @@ class MuseTtsTest(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
     def test_protocol_and_fragmented_audio_events(self):
-        worker = (MUSE / 'muse_tts.c').read_text(encoding='utf-8')
+        worker = (MUSE / 'muse_openai_tts.c').read_text(encoding='utf-8')
         current = worker[worker.index('static bool current('):worker.index('static void finish(')]
         connection = worker[worker.index('typedef struct {\n    uint32_t ticket;'):worker.index('static bool audio_delta(')]
         event = worker[worker.index('static void websocket_event('):worker.index('static bool send_json(')]
@@ -132,80 +132,25 @@ int main(void) {
                          (MUSE / 'muse_tts_protocol.c', JSON / 'cJSON.c'))
 
     def test_tts_switch_and_api_key_persist_without_affecting_speaker(self):
-        source = re.sub(r'^#include .*$', '', (MUSE / 'muse_settings.c').read_text(), flags=re.M)
-        header = re.sub(r'^#include .*$', '', (MUSE / 'muse_settings.h').read_text(), flags=re.M)
-        header = header.replace('#pragma once', '')
-        prefix = r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#include <stdlib.h>
-#include "host_compat.h"
-typedef int esp_err_t;
-#define ESP_OK 0
-#define ESP_ERR_INVALID_SIZE 1
-#define ESP_ERR_INVALID_ARG 2
-#define ESP_ERR_NVS_NO_FREE_PAGES 3
-#define ESP_ERR_NVS_NEW_VERSION_FOUND 4
-#define CONFIG_MUSE_DEFAULT_VOLUME 70
-#define NVS_READWRITE 1
-#define portMAX_DELAY 1
-#define ESP_LOGI(tag, ...) ((void)(tag))
-#define ESP_LOGW(tag, ...) ((void)(tag))
-#define ESP_ERROR_CHECK(value) assert((value)==0)
-typedef int SemaphoreHandle_t;
-typedef int nvs_handle_t;
-static int persisted_tts=-1, commits, changes;
-static char persisted_key[513];
-static int xSemaphoreCreateMutex(void){return 1;}
-static void xSemaphoreTake(int lock,int wait){assert(lock && wait);}
-static void xSemaphoreGive(int lock){assert(lock);}
-static int nvs_flash_init(void){return 0;}
-static int nvs_flash_erase(void){assert(0);return 0;}
-static int nvs_open(const char *ns,int mode,int *handle){assert(!strcmp(ns,"muse")&&mode==1);*handle=1;return 0;}
-static int nvs_get_u8(int h,const char *key,uint8_t *value){
-    assert(h); if(!strcmp(key,"tts_on")&&persisted_tts>=0){*value=persisted_tts;return 0;} return -1;
-}
-static int nvs_get_u16(int h,const char *key,uint16_t *value){(void)h;(void)key;(void)value;return -1;}
-static int nvs_get_str(int h,const char *key,char *out,size_t *len){
-    assert(h); if(strcmp(key,"tts_key"))return -1;
-    assert(*len>=strlen(persisted_key)+1);strcpy(out,persisted_key);return 0;
-}
-static int nvs_set_u8(int h,const char *key,uint8_t value){assert(h);if(!strcmp(key,"tts_on"))persisted_tts=value;return 0;}
-static int nvs_set_u16(int h,const char *key,uint16_t value){(void)h;(void)key;(void)value;return 0;}
-static int nvs_set_str(int h,const char *key,const char *value){
-    assert(h);if(!strcmp(key,"tts_key"))strcpy(persisted_key,value);return 0;
-}
-static int nvs_commit(int h){assert(h);commits++;return 0;}
-static bool muse_link_wifi_get(char *ssid,char *pass){(void)ssid;(void)pass;return false;}
-static bool muse_link_wifi_set(const char *ssid,const char *pass){(void)ssid;(void)pass;return false;}
-'''
-        cases = r'''
-static void changed(muse_setting_t what){assert(what==MUSE_SETTING_TTS);changes++;}
-int main(void){
-    assert(muse_settings_init()==ESP_OK);
-    assert(!muse_settings_tts_on()&&!muse_settings_tts_configured()&&muse_settings_speaker_on());
-    muse_settings_set_listener(changed);
-    assert(muse_settings_set_tts_key("sk-test-only") == ESP_OK);
-    muse_settings_set_tts_on(true);
-    assert(muse_settings_tts_on()&&persisted_tts==1&&changes==2);
-    assert(muse_settings_speaker_on());
-    s.tts_on=false; s.tts_key[0]=0; /* cold boot loads both saved values */
-    assert(muse_settings_init()==ESP_OK);
-    assert(muse_settings_tts_on()&&muse_settings_tts_configured());
-    char key[MUSE_TTS_KEY_MAX+1]; muse_settings_tts_key(key); assert(!strcmp(key,"sk-test-only"));
-    int saved=commits;
-    assert(muse_settings_set_tts_key("bad\r\nheader")==ESP_ERR_INVALID_ARG);
-    char large[514];memset(large,'x',sizeof(large));large[513]=0;
-    assert(muse_settings_set_tts_key(large)==ESP_ERR_INVALID_SIZE&&commits==saved);
-    muse_settings_set_tts_on(false);assert(!muse_settings_tts_on()&&muse_settings_speaker_on());
-    assert(muse_settings_set_tts_key("")==ESP_OK&&!muse_settings_tts_configured());
-    return 0;
-}
-'''
-        prefix = prefix.replace('#include "host_compat.h"',
-                                '#include "' + str(ROOT / 'tests/host_compat.h').replace('\\','/') + '"')
-        self.compile_run(prefix + header + source + cases)
+        import shutil
+        from test_muse_ptt_ui import FAKE_HEADERS, LINK_GC
+        from host_sanitizers import sanitizer_flags
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            for source in MUSE.glob('*.h'):
+                shutil.copyfile(source, stage / source.name)
+            shutil.copyfile(MUSE / 'muse_settings.c', stage / 'muse_settings.c')
+            shutil.copyfile(ROOT / 'tests/muse_ptt_ui_fakes.h', stage / 'muse_ptt_ui_fakes.h')
+            for name in FAKE_HEADERS:
+                header = stage / name
+                header.parent.mkdir(parents=True, exist_ok=True)
+                header.write_text('#include "muse_ptt_ui_fakes.h"\n')
+            (stage / 'sdkconfig.h').write_text('#define CONFIG_MUSE_TTS 1\n#define CONFIG_MUSE_DEFAULT_VOLUME 70\n')
+            exe = str(stage / 'tts-settings')
+            subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=gnu11',
+                            '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
+                            '-DESP_ERR_INVALID_ARG=0x102', '-DESP_ERR_INVALID_SIZE=0x104',
+                            '-ffunction-sections', '-fdata-sections', *LINK_GC, *sanitizer_flags(),
+                            '-include', str(ROOT / 'tests/host_compat.h'), '-I', tmp,
+                            str(ROOT / 'tests/muse_tts_settings_harness.c'), '-o', exe], check=True)
+            subprocess.run([exe], check=True, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})

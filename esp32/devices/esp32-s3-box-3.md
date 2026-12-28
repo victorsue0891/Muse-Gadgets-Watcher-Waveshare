@@ -1,3 +1,19 @@
+<!--
+Copyright (c) Meta Platforms, Inc. and affiliates.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 # Espressif ESP32-S3-BOX-3
 
 This profile runs Muse's avatar, touch settings, push-to-talk, spoken replies,
@@ -12,7 +28,7 @@ speaker codec and ES7210 microphone ADC.
 
 ## Build on Windows
 
-Use an **ESP-IDF v6.0.1** PowerShell environment. The repository requires this
+Use an **ESP-IDF v6.0.3** PowerShell environment. The repository requires this
 version; a 5.5 environment is not supported. From the repository's `esp32`
 directory, define the profile arguments once:
 
@@ -21,29 +37,23 @@ $box3Args = @(
     '-B', 'build-muse-espressif-box-3',
     '-DIDF_TARGET=esp32s3',
     '-DSDKCONFIG=build-muse-espressif-box-3/sdkconfig',
-    '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-espressif-box-3'
+    "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-espressif-box-3;$env:USERPROFILE\.config\muse-gadgets\sdkconfig.sdk_token"
 )
-idf.py @box3Args menuconfig
-```
-
-Under **ESP32 Device SDK**, enter your SDK token from
-**gadgets.muse.ai → Account → SDK tokens** (`CONFIG_GADGET_SDK_TOKEN`). Save
-and exit, then build:
-
-```powershell
 idf.py @box3Args build
 ```
 
-The token stays in the ignored `build-muse-espressif-box-3/sdkconfig` and the
-compiled firmware. Do not put it in the board overlay or commit it. A build
-without the token is useful for compilation checks, but is not a completed
-pairing setup.
+The last defaults entry is your SDK token's own file, one line,
+`CONFIG_GADGET_SDK_TOKEN="mgst_…"` (`../README.md`, Build); leave it out for
+a build without one. Never put the token in `menuconfig`, the build's
+`sdkconfig` or the board overlay. The firmware holds it: keep the image and
+its build directory to yourself. A build without the token is useful for
+compilation checks, but is not a completed pairing setup.
 
 The firmware is `build-muse-espressif-box-3/muse-gadget.bin`. Flashing also
 needs the bootloader and partition table from that directory; use `idf.py`
 with the same arguments instead of writing just the app at an assumed offset.
 
-On Linux/macOS, after activating ESP-IDF v6.0.1:
+On Linux/macOS, after activating ESP-IDF v6.0.3:
 
 ```sh
 tools/muse/board.sh build box3
@@ -67,7 +77,8 @@ Replace `COM7` below with that port. To retain the factory firmware, make a
 full flash backup before the first Muse flash:
 
 ```powershell
-python -m esptool --chip esp32s3 -p COM7 read-flash 0 0x1000000 box3-factory.bin
+python tools\flash_backup.py box3 --chip esp32s3 -p COM7 0 0x1000000   # %LOCALAPPDATA%\muse-gadgets\backups\box3-MAC.bin
+if ($LASTEXITCODE -ne 0) { throw "No new backup (see above): don't flash yet." }
 idf.py @box3Args -p COM7 flash monitor
 ```
 

@@ -15,7 +15,12 @@
 # Waveshare ESP32-S3-Touch-AMOLED-1.75C: 32 MB flash, 8 MB octal PSRAM.
 # Load last, after sdkconfig.muse.
 CONFIG_IDF_TARGET="esp32s3"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-waveshare-s3-175c"
+CONFIG_MUSE_DEVICE_MODEL_NAME="Waveshare ESP32-S3-Touch-AMOLED-1.75C"
 CONFIG_MUSE_BOARD_WAVESHARE_S3_175C=y
+CONFIG_MUSE_DEVICE_GUIDE="devices/guides/muse-waveshare-s3-175c.md"
+
+CONFIG_MUSE_MOTION_GESTURES=y
 CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="32MB"
 
@@ -27,9 +32,10 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
-CONFIG_SPIRAM_RODATA=y
-CONFIG_SPIRAM_XIP_FROM_PSRAM=y
-CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y
+# Fonts stay in flash: avatar decoding and cloud speech need the PSRAM.
+# CONFIG_SPIRAM_RODATA is not set
+# CONFIG_SPIRAM_XIP_FROM_PSRAM is not set
+CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 CONFIG_ESP32S3_DATA_CACHE_64KB=y
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
@@ -69,3 +75,24 @@ CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
 # actually slept, and how long each power lock kept the chip awake.
 CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
 CONFIG_PM_PROFILING=y
+# Internal RAM is tight at boot and around pairing (the heartbeat's minimum
+# free dips under 8 KB), and code and rodata run from PSRAM above, so:
+# - setup task stacks (pairing, provisioning, the Muse VM lookup) go to
+#   PSRAM: the 8 KB provisioning and lookup stacks otherwise find no free
+#   block, and pairing ends with error_operation_in_progress or Muse can't
+#   reach its VM (the StopWatch and CrowPanel do the same);
+# - allocations of 1 KB and up try PSRAM first (sdkconfig.muse: 4 KB),
+#   leaving the 16 KB of DMA-capable RAM Link waits for before it sends
+#   link.register.
+# Flash-writing setup helpers use internal stacks with rodata in flash.
+# CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM is not set
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
+
+# Local dual-board features: cloud image sync, TC captions and native calls.
+CONFIG_MUSE_AVATAR_SYNC=y
+CONFIG_MUSE_AVATAR_WHITE_MATTE=y
+CONFIG_MUSE_AVATAR_DEFAULT_PERSONAL=y
+CONFIG_MUSE_CJK_FONT_NOTO_TC=y
+CONFIG_MUSE_REALTIME_VOICE=y
+CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH=n
+CONFIG_MUSE_CJK_FONT_TC_FALLBACK=y
