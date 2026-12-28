@@ -305,9 +305,16 @@ static int32_t rect_cells(const lv_area_t *r)
     return lv_area_get_width(r) * lv_area_get_height(r);
 }
 
+/* Keep the grid dirty tracking for existing renderers. Bitmap avatars may
+ * override this to retain every detail while they move between frames. */
+__attribute__((weak)) bool muse_pixel_full_redraw(void)
+{
+    return false;
+}
+
 static void invalidate_muse(void)
 {
-    if (!s_cells) {
+    if (!s_cells || muse_pixel_full_redraw()) {
         lv_obj_invalidate(s_canvas);
         return;
     }

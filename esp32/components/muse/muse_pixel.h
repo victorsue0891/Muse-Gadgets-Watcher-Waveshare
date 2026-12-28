@@ -49,6 +49,10 @@ void muse_pixel_render(const muse_pose_t *pose);
 /* Size (square, in screen pixels) muse_pixel_scale() blows the grid up to. */
 void muse_pixel_set_size(int px);
 
+/* Override to return true when a custom renderer draws details finer than the
+ * MUSE_PX_W x MUSE_PX_H grid. The UI then redraws the whole avatar each frame. */
+bool muse_pixel_full_redraw(void);
+
 /*
  * Write screen pixels [x0, x1] x [y0, y1] of the blown-up frame as RGB565,
  * stride_px apart. Cheap enough to call per display strip, so the full-size
