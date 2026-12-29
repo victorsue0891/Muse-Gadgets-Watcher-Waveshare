@@ -14,18 +14,20 @@
 # limitations under the License.
 
 """Reset a board and print its serial log: tools/muse/monitor.py <port> [secs]"""
+import os
 import sys
 import time
 
 import serial
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import redact  # noqa: E402  (tools/redact.py: never print a secret the board's output carries)
 
 s = serial.Serial(port=None, baudrate=115200, timeout=0.02)
 s.dtr = False
 s.rts = False
 s.port = sys.argv[1]
 s.open()
-# Windows usbser.sys needs DTR re-applied after RTS to send the control-line
-# request. This also works with UART bridges such as the Watcher's CH342.
 s.rts = True
 s.dtr = False
 time.sleep(0.2)
@@ -34,6 +36,5 @@ s.dtr = False
 end = time.time() + (float(sys.argv[2]) if len(sys.argv) > 2 else 8)
 out = b''
 while time.time() < end:
-    out += s.read(max(1, min(s.in_waiting, 4096)))
-s.close()
-sys.stdout.write(out.decode('utf-8', 'replace'))
+    out += s.read(4096)
+sys.stdout.write(redact.redact_text(out.decode('utf-8', 'replace')))

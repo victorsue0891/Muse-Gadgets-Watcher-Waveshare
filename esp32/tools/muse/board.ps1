@@ -12,29 +12,32 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 if (-not $IdfPath -or -not (Test-Path -LiteralPath (Join-Path $IdfPath 'export.ps1'))) {
-    throw 'Pass -IdfPath pointing to ESP-IDF v6.0.1, or set IDF_PATH.'
+    throw 'Pass -IdfPath pointing to ESP-IDF v6.0.3, or set IDF_PATH.'
 }
 $idfHeader = [IO.File]::ReadAllText((Join-Path $IdfPath 'components/esp_common/include/esp_idf_version.h'))
-foreach ($part in @(@('MAJOR', 6), @('MINOR', 0), @('PATCH', 1))) {
+foreach ($part in @(@('MAJOR', 6), @('MINOR', 0), @('PATCH', 3))) {
     if ($idfHeader -notmatch ("#define ESP_IDF_VERSION_{0}\s+{1}\b" -f $part[0], $part[1])) {
-        throw 'This firmware requires ESP-IDF v6.0.1.'
+        throw 'This firmware requires ESP-IDF v6.0.3.'
     }
 }
 $env:PYTHONUTF8 = '1'
 if (-not $PythonEnvPath) {
     $toolsRoot = if ($env:IDF_TOOLS_PATH) { $env:IDF_TOOLS_PATH } else { Join-Path $env:USERPROFILE '.espressif' }
     $pythonEnv = Get-ChildItem -LiteralPath (Join-Path $toolsRoot 'python_env') -Directory |
-        Where-Object { $_.Name -like 'idf6.0_py*_env' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'Scripts/python.exe')) } |
+        Where-Object { ($_.Name -like 'idf6.0.3_py*_env' -or $_.Name -like 'idf6.0_py*_env') -and (Test-Path -LiteralPath (Join-Path $_.FullName 'Scripts/python.exe')) } |
         Sort-Object Name -Descending | Select-Object -First 1
     if ($pythonEnv) { $PythonEnvPath = $pythonEnv.FullName }
 }
-if ($PythonEnvPath) { $env:PATH = (Join-Path $PythonEnvPath 'Scripts') + ';' + $env:PATH }
+if ($PythonEnvPath) {
+    $env:IDF_PYTHON_ENV_PATH = $PythonEnvPath
+    $env:PATH = (Join-Path $PythonEnvPath 'Scripts') + ';' + $env:PATH
+}
 . (Join-Path $IdfPath 'export.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'ESP-IDF activation failed.' }
 $python = (Get-Command python.exe).Source
 $profile = if ($Board -eq 'watcher') { 'sensecap-watcher' } else { 'waveshare-s3-175c' }
 $boardFlag = if ($Board -eq 'watcher') { 'CONFIG_MUSE_BOARD_SENSECAP_WATCHER=y' } else { 'CONFIG_MUSE_BOARD_WAVESHARE_S3_175C=y' }
-$stage = [IO.Path]::GetFullPath((Join-Path $repo "build/windows/$Board"))
+$stage = [IO.Path]::GetFullPath((Join-Path $repo "build/windows-v603/$Board"))
 $project = Join-Path $stage 'esp32'
 $buildDir = Join-Path $project $(if ($Bench) { 'b-bench' } else { 'b' })
 $config = Join-Path $buildDir 'sdkconfig'
@@ -70,12 +73,18 @@ if ($Action -eq 'build') {
         $copy = -not (Test-Path -LiteralPath $destination)
         if (-not $copy) {
             $destInfo = Get-Item -LiteralPath $destination
-            $copy = $sourceInfo.Length -ne $destInfo.Length -or $sourceInfo.LastWriteTimeUtc -ne $destInfo.LastWriteTimeUtc
+            $copy = $sourceInfo.Length -ne $destInfo.Length
+            if (-not $copy -and $sourceInfo.LastWriteTimeUtc -ne $destInfo.LastWriteTimeUtc) {
+                $copy = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne
+                        (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+            }
         }
         if ($copy) {
             New-Item -ItemType Directory -Force (Split-Path -Parent $destination) | Out-Null
             Copy-Item -LiteralPath $source -Destination $destination
-            (Get-Item -LiteralPath $destination).LastWriteTimeUtc = $sourceInfo.LastWriteTimeUtc
+            # An edit made while the previous snapshot was compiling may be
+            # older than its object file. Ninja must still rebuild changed content.
+            (Get-Item -LiteralPath $destination).LastWriteTimeUtc = [DateTime]::UtcNow
         }
     }
     [IO.File]::WriteAllText($manifest, ($files | ConvertTo-Json), [Text.UTF8Encoding]::new($false))

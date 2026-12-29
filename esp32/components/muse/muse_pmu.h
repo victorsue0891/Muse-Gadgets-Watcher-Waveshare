@@ -21,6 +21,7 @@
 
 #include "driver/i2c_master.h"
 #include "esp_err.h"
+#include "muse_charge_dark.h"
 #include "muse_state.h"
 
 /*
@@ -43,10 +44,49 @@ esp_err_t muse_pmu_init(i2c_master_bus_handle_t bus, bool key_irqs);
  * in bit 8. Turns nothing on. */
 esp_err_t muse_pmu_keep_rails(uint8_t dcdc, uint16_t ldo);
 
-/* Returns and clears latched MUSE_PMU_KEY_* events. */
+/* Whether holding PWR powers the board off: past the 10 s hold-off, and after
+ * 16 s where the PMU has that on. Boards that talk on PWR turn it on
+ * after muse_pmu_init(), off while PWR is held (a talk can outlast both) and on
+ * again at release; the 16 s one comes back only if the hold turned it off.
+ * Others leave it as the PMU has it. ESP_ERR_INVALID_STATE without a PMU. */
+esp_err_t muse_pmu_set_key_shutdown(bool on);
+
+/* Returns and clears latched MUSE_PMU_KEY_* events. From poll_buttons() only: a press tells the input task the key
+ * was last seen up at the read before (muse_input_press_seen_up). PWR down at the last read, then its release and a
+ * new press still down: the release now and the press at the next read (never both in one). */
 unsigned muse_pmu_poll_key(void);
+/* Checked variant of muse_pmu_poll_key(), the same read and clear and the same report: ESP_OK once the read and
+ * any clear are both done, *seen then what muse_pmu_poll_key() returns. A failed read or clear is not a no-edge read:
+ * *seen is what a read that succeeded saw, even when its clear then failed (a clear that fails may or may not have
+ * taken effect, and nothing it saw counts as pressed after this read), 0 when the read failed. */
+esp_err_t muse_pmu_poll_key_witnessed(unsigned *seen);
+/* Whether a read held a press back for the next complete one (PWR down, then its release and a new press still down):
+ * that press was latched by the read that held it back, so it was made after the read before that one began. */
+bool muse_pmu_key_press_due(void);
+/* Whether poll_buttons() reads the key on this call: every `every` calls (tick, the board's count), and on every call
+ * from a new showing until a read has worked under it, so a showing's arming reads the key itself. */
+bool muse_pmu_key_due(unsigned *tick, unsigned every);
 
 esp_err_t muse_pmu_read_power(muse_power_t *out);
+/* The same, for a board that shuts down by the gauge's percentage: the
+ * percentage counts only while the fuel gauge reads back on (REG18[3]);
+ * off, or that read failing, is no percentage (battery_pct -1). A battery
+ * there with no percentage sets battery_pct_unknown. */
+esp_err_t muse_pmu_read_power_gauged(muse_power_t *out);
+
+/* Charge dark: attaches the PMU on bus if muse_pmu_init() hasn't (it
+ * then reuses it), logs what turned the board on and off the first time, and
+ * reads USB, the battery and whether USB or the PWR key turned it on. For a
+ * board's muse_board_t.early_power. */
+esp_err_t muse_pmu_early(i2c_master_bus_handle_t bus, muse_cd_reading_t *out);
 
 /* Soft power-off: the AXP2101 cuts every rail. PWR turns the board back on. */
 esp_err_t muse_pmu_power_off(void);
+/* The same for a low battery, only if it's still low where it cuts: on
+ * battery with the fuel gauge on and its percentage strictly below pct (1 to
+ * 100, else ESP_ERR_INVALID_ARG), by the last sample before the write
+ * (VBUS-good, read last). ESP_ERR_INVALID_STATE only when it isn't (or
+ * without a PMU); a failed read or write is ESP_FAIL, whatever the I2C
+ * driver returned, and a failed read cuts nothing. VBUS that rises after
+ * that sample isn't seen: no interlock with the PMU's own power path. */
+esp_err_t muse_pmu_power_off_if_battery_below(int pct);
