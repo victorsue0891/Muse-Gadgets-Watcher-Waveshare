@@ -31,12 +31,18 @@ CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
 # CONFIG_SPIRAM_RODATA is not set
 # CONFIG_SPIRAM_XIP_FROM_PSRAM is not set
 # CONFIG_HOMEHUB_SETUP_TASKS_IN_PSRAM is not set
+# Keep the limited internal heap for DMA, codecs and connection task stacks.
+# Allocations of 1 KiB and up can use the board's 8 MiB PSRAM.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 CONFIG_ESP32S3_DATA_CACHE_64KB=y
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 
 CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
+# Bitmap rendering used under 2 KiB per draw thread across the settings pages.
+# Keep 4 KiB each so idle RAM stays above avatar sync's 48 KiB safety reserve.
+CONFIG_LV_DRAW_THREAD_STACK_SIZE=4096
 # Include the bundled 16px CJK fallback so Chinese replies render as glyphs
 # instead of missing-character boxes (about 850 KB of flash).
 CONFIG_MUSE_CJK_FONT=y

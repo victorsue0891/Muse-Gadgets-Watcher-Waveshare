@@ -20,6 +20,6 @@
 # the Watcher (Settings pages, faces, subtitles, call screens;
 # 1696 B, >tasks): text here is bitmap fonts (no FreeType or vector
 # graphics). That plus 1 KB, rounded up to 512: 10 KB of internal RAM back.
-# The Wi-Fi watcher build keeps the 8 KB default until its Wi-Fi screens are
-# measured.
+# The Wi-Fi Watcher profile keeps a 4 KB stack after measuring its settings
+# pages; this BLE video profile retains its separately measured 3 KB budget.
 CONFIG_LV_DRAW_THREAD_STACK_SIZE=3072

@@ -646,9 +646,12 @@ when recording. The Watcher continues to use its wheel for push-to-talk.
 Swipe left from the avatar for **Settings > Sound > TTS** on either device.
 
 These two profiles also enable native Muse calls and personal-avatar sync.
-Use **Settings > Live call** to start/end a native call; a short talk-button
-press starts a call while a held press retains voice notes and OpenAI TTS.
-The first waking press only wakes. Native calls bypass the OpenAI reader.
+Use **Settings > Live call** to start/end a native call. On the 1.75C, a short
+talk-button press starts a call while a held press retains voice notes and
+OpenAI TTS; the first waking press only wakes. On the Watcher, a short wheel
+click sleeps/wakes the screen: use the Settings row to start a native call,
+or hold the wheel to record a voice note and release to send it. Native calls
+bypass the OpenAI reader.
 **Settings > Avatar** selects My Muse or Built-in and offers Refresh now.
 On the first upgrade without a saved source, My Muse is selected; subsequent
 source changes persist. Personal images are refreshed while awake/online and
