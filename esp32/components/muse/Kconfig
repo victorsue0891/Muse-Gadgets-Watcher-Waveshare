@@ -682,11 +682,14 @@ menu "Muse"
     config MUSE_CJK_FONT_TC_FALLBACK
         bool "Preserve uncommon CJK glyphs alongside Noto Sans TC"
         depends on MUSE_CJK_FONT_NOTO_TC
+        default y if (MUSE_BOARD_SENSECAP_WATCHER || MUSE_BOARD_WAVESHARE_S3_175C) && !MUSE_GADGET_BLE_AUDIO && !MUSE_VIDEO
         default n
         help
             Prefer a 2-bpp Noto Sans TC subset, falling back to the original
             Unifont CJK repertoire for uncommon names, Japanese or Simplified
             characters. Both fonts are immutable; no per-glyph heap is used.
+            The Watcher and Waveshare 1.75C default to Noto TC alone with
+            BLE audio or video to keep the image within a 4 MiB OTA slot.
 
     config MUSE_CJK_FONT_24
         bool "Draw Korean captions at 24 px with Noto Sans KR"

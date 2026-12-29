@@ -148,7 +148,10 @@ version 1.1, as LVGL's built-in Montserrat fonts are.
 
 ## Dual-board Traditional Chinese fallback
 
-The Watcher and Waveshare 1.75C enable `MUSE_CJK_FONT_TC_FALLBACK`.
+The Watcher and Waveshare 1.75C enable `MUSE_CJK_FONT_TC_FALLBACK` by
+default except with BLE audio or video. Those profiles use the regular
+4-bpp Noto TC subset alone to fit the 4 MiB OTA slots. Characters outside
+that subset may appear as boxes.
 `muse_font_cjk_tc_primary_16.c` contains the same common Big5 and bopomofo
 subset as the normal Noto TC font, at 2 bpp. Regenerate it with
 `MUSE_TC_COMPACT=1 tools/muse/gen_cjk_noto_tc_font.sh`.

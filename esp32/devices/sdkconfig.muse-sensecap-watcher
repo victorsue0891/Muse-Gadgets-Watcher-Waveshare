@@ -43,8 +43,7 @@ CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
 # Bitmap rendering used under 2 KiB per draw thread across the settings pages.
 # Keep 4 KiB each so idle RAM stays above avatar sync's 48 KiB safety reserve.
 CONFIG_LV_DRAW_THREAD_STACK_SIZE=4096
-# Include the bundled 16px CJK fallback so Chinese replies render as glyphs
-# instead of missing-character boxes (about 850 KB of flash).
+# Kconfig adds the uncommon-glyph fallback when the profile has room.
 CONFIG_MUSE_CJK_FONT=y
 CONFIG_MUSE_TTS=y
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
@@ -101,4 +100,3 @@ CONFIG_MUSE_AVATAR_DEFAULT_PERSONAL=y
 CONFIG_MUSE_CJK_FONT_NOTO_TC=y
 CONFIG_MUSE_REALTIME_VOICE=y
 CONFIG_HOMEHUB_PAIRING_EFUSE_AUTH=n
-CONFIG_MUSE_CJK_FONT_TC_FALLBACK=y
